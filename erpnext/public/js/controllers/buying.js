@@ -140,6 +140,60 @@ erpnext.buying = {
 
 				this.toggle_subcontracting_fields();
 				super.refresh();
+				// Covers documents mapped from another document and "Get Items From",
+				// which end in a refresh without going through currency().
+				this.apply_form_exchange_rate();
+			}
+
+			process_item_removal() {
+				super.process_item_removal();
+				// Removing items can remove the links that decide the exchange rate.
+				this.apply_form_exchange_rate();
+			}
+
+			// The exchange rate of an unsaved Purchase Receipt or Purchase Invoice is decided by the
+			// server (erpriva.utils.get_form_exchange_rate), so the form shows the rate that gets saved.
+			uses_form_exchange_rate() {
+				const doc = this.frm.doc;
+				return (
+					["Purchase Receipt", "Purchase Invoice"].includes(doc.doctype) &&
+					doc.docstatus === 0 &&
+					doc.currency &&
+					doc.currency !== this.get_company_currency()
+				);
+			}
+
+			get_form_exchange_rate() {
+				return frappe.xcall("erpriva.utils.get_form_exchange_rate", { doc: this.frm.doc });
+			}
+
+			get_exchange_rate(transaction_date, from_currency, to_currency, callback) {
+				// Only the rate of the document currency is decided by the server; other rates,
+				// such as a price list in a different currency, keep the standard behaviour.
+				if (
+					!this.uses_form_exchange_rate() ||
+					from_currency !== this.frm.doc.currency ||
+					to_currency !== this.get_company_currency()
+				) {
+					return super.get_exchange_rate(transaction_date, from_currency, to_currency, callback);
+				}
+
+				return this.get_form_exchange_rate().then((rate) =>
+					rate
+						? callback(flt(rate))
+						: super.get_exchange_rate(transaction_date, from_currency, to_currency, callback)
+				);
+			}
+
+			apply_form_exchange_rate() {
+				const doc = this.frm.doc;
+				if (!this.uses_form_exchange_rate() || !(doc.__islocal || doc.__unsaved)) return;
+
+				return this.get_form_exchange_rate().then((rate) => {
+					if (rate && flt(rate) !== flt(doc.conversion_rate)) {
+						this.frm.set_value("conversion_rate", flt(rate));
+					}
+				});
 			}
 
 			toggle_subcontracting_fields() {
